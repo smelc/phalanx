@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#
+# Forwarder so you can type `phalanx ...` instead of `./target/debug/phalanx ...`.
+# readlink -f resolves symlinks, so this works when you stick a symlink to it in
+# ~/.local/bin or /usr/local/bin.
+#
+set -e
+SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
+exec "$(dirname "$SCRIPT")/../target/debug/phalanx" "$@"
