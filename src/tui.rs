@@ -138,9 +138,8 @@ impl AppState {
         let detail = format_session_line(&info);
         self.confirmation = Some(Confirmation {
             title: "Kill session".to_string(),
-            message:
-                "You are about to kill a non-phalanx-managed session, are you sure?"
-                    .to_string(),
+            message: "You are about to kill a non-phalanx-managed session, are you sure?"
+                .to_string(),
             detail,
             action: ConfirmAction::KillSession(info),
         });
@@ -287,62 +286,60 @@ pub async fn launch() -> Result<()> {
             term.draw(|f| draw(f, &s))?;
         }
 
-        if event::poll(Duration::from_millis(100))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
-                    continue;
+        if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            let action = {
+                let mut s = state.lock().unwrap();
+                handle_key(&mut s, key.code)
+            };
+            match action {
+                Action::Quit => break,
+                Action::None => {}
+                Action::Attach(info) => {
+                    if let Err(e) = attach_to_session(&info, &mut term) {
+                        let cwd = info.cwd.clone();
+                        state
+                            .lock()
+                            .unwrap()
+                            .push_error(format!("attach `{cwd}`: {e:#}"));
+                    }
                 }
-                let action = {
-                    let mut s = state.lock().unwrap();
-                    handle_key(&mut s, key.code)
-                };
-                match action {
-                    Action::Quit => break,
-                    Action::None => {}
-                    Action::Attach(info) => {
-                        if let Err(e) = attach_to_session(&info, &mut term) {
-                            let cwd = info.cwd.clone();
-                            state
-                                .lock()
-                                .unwrap()
-                                .push_error(format!("attach `{cwd}`: {e:#}"));
-                        }
+                Action::CopyLine => {
+                    let text = compute_current_line(&state.lock().unwrap());
+                    if let Some(t) = text {
+                        copy_to_clipboard(&t);
+                        state.lock().unwrap().set_flash("copied line");
                     }
-                    Action::CopyLine => {
-                        let text = compute_current_line(&state.lock().unwrap());
-                        if let Some(t) = text {
-                            copy_to_clipboard(&t);
-                            state.lock().unwrap().set_flash("copied line");
-                        }
-                    }
-                    Action::CopyPanel => {
-                        let text = compute_panel_content(&state.lock().unwrap());
-                        if let Some(t) = text {
-                            copy_to_clipboard(&t);
-                            state.lock().unwrap().set_flash("copied panel");
-                        }
-                    }
-                    Action::KillSession(info) => match kill_session(&info).await {
-                        Ok(pids) if !pids.is_empty() => {
-                            state
-                                .lock()
-                                .unwrap()
-                                .set_flash(format!("SIGTERM sent to {:?}", pids));
-                        }
-                        Ok(_) => {
-                            state.lock().unwrap().push_error(format!(
-                                "no Claude process found holding the transcript for `{}`",
-                                info.cwd
-                            ));
-                        }
-                        Err(e) => {
-                            state
-                                .lock()
-                                .unwrap()
-                                .push_error(format!("kill `{}`: {e:#}", info.cwd));
-                        }
-                    },
                 }
+                Action::CopyPanel => {
+                    let text = compute_panel_content(&state.lock().unwrap());
+                    if let Some(t) = text {
+                        copy_to_clipboard(&t);
+                        state.lock().unwrap().set_flash("copied panel");
+                    }
+                }
+                Action::KillSession(info) => match kill_session(&info).await {
+                    Ok(pids) if !pids.is_empty() => {
+                        state
+                            .lock()
+                            .unwrap()
+                            .set_flash(format!("SIGTERM sent to {:?}", pids));
+                    }
+                    Ok(_) => {
+                        state.lock().unwrap().push_error(format!(
+                            "no Claude process found holding the transcript for `{}`",
+                            info.cwd
+                        ));
+                    }
+                    Err(e) => {
+                        state
+                            .lock()
+                            .unwrap()
+                            .push_error(format!("kill `{}`: {e:#}", info.cwd));
+                    }
+                },
             }
         }
     }
@@ -381,8 +378,8 @@ fn attach_to_session(
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let stderr_path = std::env::temp_dir()
-        .join(format!("phalanx-attach-{}-{nanos}.log", std::process::id()));
+    let stderr_path =
+        std::env::temp_dir().join(format!("phalanx-attach-{}-{nanos}.log", std::process::id()));
     let stderr_file = std::fs::File::create(&stderr_path)?;
 
     disable_raw_mode()?;
@@ -618,10 +615,7 @@ fn draw(f: &mut ratatui::Frame, app: &AppState) {
     if app.show_errors {
         let right = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(5),
-                Constraint::Length(ERRORS_PANEL_HEIGHT),
-            ])
+            .constraints([Constraint::Min(5), Constraint::Length(ERRORS_PANEL_HEIGHT)])
             .split(body[1]);
         draw_terminal(f, right[0], app);
         draw_errors(f, right[1], app);
@@ -666,10 +660,7 @@ fn draw_sessions(f: &mut ratatui::Frame, area: Rect, app: &AppState) {
                 let mut spans = vec![Span::styled(format!("{dot} "), dot_style)];
 
                 if info.waiting_for_user && info.last_active_secs_ago < 3600 {
-                    spans.push(Span::styled(
-                        "🔔 ",
-                        Style::default().fg(Color::Yellow),
-                    ));
+                    spans.push(Span::styled("🔔 ", Style::default().fg(Color::Yellow)));
                 }
 
                 if let Some(TranscriptSource::DockerExec { container, .. }) =
@@ -785,10 +776,7 @@ fn draw_errors(f: &mut ratatui::Frame, area: Rect, app: &AppState) {
                 let lines: Vec<Line> = err
                     .lines()
                     .map(|l| {
-                        Line::from(Span::styled(
-                            l.to_string(),
-                            Style::default().fg(Color::Red),
-                        ))
+                        Line::from(Span::styled(l.to_string(), Style::default().fg(Color::Red)))
                     })
                     .collect();
                 ListItem::new(lines)
@@ -833,7 +821,9 @@ fn draw_confirmation(f: &mut ratatui::Frame, conf: &Confirmation) {
         Line::from(vec![
             Span::styled(
                 "  [y]",
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" yes   "),
             Span::styled(
@@ -867,17 +857,15 @@ fn draw_status_bar(f: &mut ratatui::Frame, area: Rect, app: &AppState) {
         .map(|(_, t)| t.elapsed() < Duration::from_secs(2))
         .unwrap_or(false);
 
-    if flash_active {
-        if let Some((msg, _)) = &app.flash {
-            let para = Paragraph::new(Line::from(Span::styled(
-                format!(" {msg}"),
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD),
-            )));
-            f.render_widget(para, area);
-            return;
-        }
+    if flash_active && let Some((msg, _)) = &app.flash {
+        let para = Paragraph::new(Line::from(Span::styled(
+            format!(" {msg}"),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )));
+        f.render_widget(para, area);
+        return;
     }
 
     let mut spans = vec![
@@ -907,7 +895,11 @@ fn draw_status_bar(f: &mut ratatui::Frame, area: Rect, app: &AppState) {
         Span::styled(" yy ", Style::default().add_modifier(Modifier::BOLD)),
         Span::raw("copy panel  "),
         Span::styled(" e ", Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw(if app.show_errors { "hide  " } else { "errors  " }),
+        Span::raw(if app.show_errors {
+            "hide  "
+        } else {
+            "errors  "
+        }),
     ]);
     if app.show_errors {
         spans.extend([
@@ -953,10 +945,10 @@ fn build_transcript_lines(entries: &[TranscriptEntry]) -> Vec<Line<'_>> {
 }
 
 fn shrink_home(path: &str, home: Option<&std::path::Path>) -> String {
-    if let Some(h) = home.and_then(|p| p.to_str()) {
-        if let Some(rest) = path.strip_prefix(h) {
-            return format!("~{rest}");
-        }
+    if let Some(h) = home.and_then(|p| p.to_str())
+        && let Some(rest) = path.strip_prefix(h)
+    {
+        return format!("~{rest}");
     }
     path.to_string()
 }
@@ -970,5 +962,111 @@ fn format_ago(secs: u64) -> String {
         format!("{}h ago", secs / 3600)
     } else {
         format!("{}d ago", secs / 86400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn format_ago_bucket_boundaries() {
+        assert_eq!(format_ago(0), "0s ago");
+        assert_eq!(format_ago(59), "59s ago");
+        assert_eq!(format_ago(60), "1m ago");
+        assert_eq!(format_ago(3599), "59m ago");
+        assert_eq!(format_ago(3600), "1h ago");
+        assert_eq!(format_ago(86399), "23h ago");
+        assert_eq!(format_ago(86400), "1d ago");
+        assert_eq!(format_ago(86400 * 7), "7d ago");
+    }
+
+    #[test]
+    fn shrink_home_replaces_prefix() {
+        let home = Path::new("/home/foo");
+        assert_eq!(shrink_home("/home/foo/bar", Some(home)), "~/bar");
+        assert_eq!(shrink_home("/home/foo", Some(home)), "~");
+    }
+
+    #[test]
+    fn shrink_home_returns_path_when_no_match() {
+        assert_eq!(
+            shrink_home("/etc/passwd", Some(Path::new("/home/foo"))),
+            "/etc/passwd"
+        );
+        assert_eq!(shrink_home("/anywhere", None), "/anywhere");
+    }
+
+    fn host_session(cwd: &str, branch: Option<&str>, ago: u64) -> SessionInfo {
+        SessionInfo {
+            session_id: "sid".into(),
+            cwd: cwd.into(),
+            git_branch: branch.map(String::from),
+            last_active_secs_ago: ago,
+            source: "claude-host".into(),
+            transcript_source: Some(TranscriptSource::LocalFile {
+                path: "/tmp/t.jsonl".into(),
+            }),
+            waiting_for_user: false,
+        }
+    }
+
+    fn docker_session(container: &str, cwd: &str) -> SessionInfo {
+        SessionInfo {
+            session_id: "sid".into(),
+            cwd: cwd.into(),
+            git_branch: Some("main".into()),
+            last_active_secs_ago: 120,
+            source: "claude-docker".into(),
+            transcript_source: Some(TranscriptSource::DockerExec {
+                container: container.into(),
+                path: "/a/b.jsonl".into(),
+            }),
+            waiting_for_user: true,
+        }
+    }
+
+    #[test]
+    fn format_session_line_local() {
+        let info = host_session("/home/foo/p", Some("dev"), 120);
+        assert_eq!(format_session_line(&info), "/home/foo/p [dev] (2m ago)");
+    }
+
+    #[test]
+    fn format_session_line_local_no_branch() {
+        let info = host_session("/home/foo/p", None, 5);
+        assert_eq!(format_session_line(&info), "/home/foo/p (5s ago)");
+    }
+
+    #[test]
+    fn format_session_line_docker_has_container_prefix() {
+        let info = docker_session("stategraph-extra-server-1", "/tmp/mono");
+        assert_eq!(
+            format_session_line(&info),
+            "[stategraph-extra-server-1] /tmp/mono [main] (2m ago)"
+        );
+    }
+
+    fn entry(role: &str, ts: Option<&str>, text: &str) -> TranscriptEntry {
+        TranscriptEntry {
+            role: role.into(),
+            timestamp: ts.map(String::from),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn transcript_plain_lines_single_user_entry_has_header_body_blank() {
+        let entries = vec![entry("user", Some("2026-05-27T10:23:45Z"), "hello world")];
+        let lines = transcript_plain_lines(&entries);
+        assert_eq!(lines, vec!["[YOU] 10:23", "hello world", ""]);
+    }
+
+    #[test]
+    fn transcript_plain_lines_assistant_label_and_multiline() {
+        let entries = vec![entry("assistant", None, "line1\nline2")];
+        let lines = transcript_plain_lines(&entries);
+        assert_eq!(lines, vec!["[CLAUDE] ", "line1", "line2", ""]);
     }
 }

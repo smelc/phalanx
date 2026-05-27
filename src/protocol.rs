@@ -12,7 +12,9 @@ pub enum TranscriptSource {
 pub enum Request {
     Ping,
     ListSessions,
-    ReadTranscript { source: TranscriptSource },
+    ReadTranscript {
+        source: TranscriptSource,
+    },
     KillSession {
         source: TranscriptSource,
         /// The session's cwd (host path for LocalFile, in-container path for
@@ -83,4 +85,73 @@ where
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf).await?;
     Ok(rmp_serde::from_slice(&buf)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn round_trip<M>(msg: &M) -> M
+    where
+        M: Serialize + for<'de> Deserialize<'de>,
+    {
+        let mut buf: Vec<u8> = Vec::new();
+        write_msg(&mut buf, msg).await.expect("write");
+        let mut slice: &[u8] = buf.as_slice();
+        read_msg::<_, M>(&mut slice).await.expect("read")
+    }
+
+    #[tokio::test]
+    async fn request_ping_round_trips() {
+        assert!(matches!(round_trip(&Request::Ping).await, Request::Ping));
+    }
+
+    #[tokio::test]
+    async fn request_kill_session_round_trips() {
+        let req = Request::KillSession {
+            source: TranscriptSource::DockerExec {
+                container: "ctnr".into(),
+                path: "/x/y.jsonl".into(),
+            },
+            cwd: "/tmp/mono".into(),
+        };
+        match round_trip(&req).await {
+            Request::KillSession { source, cwd } => {
+                assert_eq!(cwd, "/tmp/mono");
+                match source {
+                    TranscriptSource::DockerExec { container, path } => {
+                        assert_eq!(container, "ctnr");
+                        assert_eq!(path, "/x/y.jsonl");
+                    }
+                    other => panic!("unexpected source variant: {other:?}"),
+                }
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn response_session_list_round_trips() {
+        let info = SessionInfo {
+            session_id: "sid".into(),
+            cwd: "/foo".into(),
+            git_branch: Some("main".into()),
+            last_active_secs_ago: 42,
+            source: "claude-host".into(),
+            transcript_source: Some(TranscriptSource::LocalFile {
+                path: "/tmp/t.jsonl".into(),
+            }),
+            waiting_for_user: true,
+        };
+        let resp = Response::SessionList(vec![info.clone()]);
+        match round_trip(&resp).await {
+            Response::SessionList(v) => {
+                assert_eq!(v.len(), 1);
+                assert_eq!(v[0].session_id, info.session_id);
+                assert_eq!(v[0].git_branch.as_deref(), Some("main"));
+                assert!(v[0].waiting_for_user);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
 }

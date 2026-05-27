@@ -244,10 +244,7 @@ fn extract_assistant_text(content: &[serde_json::Value]) -> String {
             }
             "tool_use" => {
                 let name = c.get("name").and_then(|n| n.as_str()).unwrap_or("?");
-                let input = c
-                    .get("input")
-                    .map(|i| i.to_string())
-                    .unwrap_or_default();
+                let input = c.get("input").map(|i| i.to_string()).unwrap_or_default();
                 parts.push(format!("[used {name}: {}]", truncate(&input, 150)));
             }
             _ => {}
@@ -317,11 +314,132 @@ fn is_claude_proc(pid: i32) -> bool {
         if let Some(name) = std::path::Path::new(arg)
             .file_name()
             .and_then(|s| s.to_str())
+            && name == "claude"
         {
-            if name == "claude" {
-                return true;
-            }
+            return true;
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_passes_short_strings_through() {
+        assert_eq!(truncate("hello", 10), "hello");
+        assert_eq!(truncate("", 10), "");
+    }
+
+    #[test]
+    fn truncate_appends_ellipsis_when_cut() {
+        assert_eq!(truncate("abcdefghij", 5), "abcde...");
+    }
+
+    #[test]
+    fn truncate_respects_char_boundaries() {
+        // 'é' is two bytes in UTF-8 — cutting at byte 1 would break the char.
+        let s = "café";
+        let out = truncate(s, 4);
+        // The cut should back off from a mid-char index.
+        assert!(out.is_char_boundary(out.len() - "...".len()));
+    }
+
+    #[test]
+    fn last_role_skips_non_user_assistant() {
+        let content =
+            "{\"type\":\"file-history-snapshot\"}\n{\"type\":\"system\",\"content\":\"x\"}\n";
+        assert_eq!(last_role_in_content(content), None);
+    }
+
+    #[test]
+    fn last_role_tracks_latest() {
+        let content = "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n{\"type\":\"system\"}\n";
+        assert_eq!(last_role_in_content(content).as_deref(), Some("assistant"));
+    }
+
+    #[test]
+    fn last_role_ignores_malformed_lines() {
+        let content = "not json\n{\"type\":\"user\"}\nalso not json\n";
+        assert_eq!(last_role_in_content(content).as_deref(), Some("user"));
+    }
+
+    #[test]
+    fn parse_first_meta_line_finds_metadata_past_snapshot() {
+        let content = concat!(
+            r#"{"type":"file-history-snapshot","messageId":"m"}"#,
+            "\n",
+            r#"{"type":"user","cwd":"/home/foo","sessionId":"sid","gitBranch":"main"}"#,
+            "\n",
+        );
+        let (sid, cwd, branch) =
+            parse_first_meta_line_in_content(content).expect("metadata present");
+        assert_eq!(sid, "sid");
+        assert_eq!(cwd, "/home/foo");
+        assert_eq!(branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn parse_first_meta_line_returns_none_when_missing() {
+        assert!(parse_first_meta_line_in_content("").is_none());
+        assert!(parse_first_meta_line_in_content(r#"{"type":"system"}"#).is_none());
+    }
+
+    #[test]
+    fn parse_first_meta_line_only_scans_top_five_lines() {
+        // Stuff metadata at line 7; should be ignored.
+        let mut content = String::new();
+        for _ in 0..6 {
+            content.push_str("{\"type\":\"system\"}\n");
+        }
+        content.push_str(r#"{"type":"user","cwd":"/foo","sessionId":"s"}"#);
+        content.push('\n');
+        assert!(parse_first_meta_line_in_content(&content).is_none());
+    }
+
+    #[test]
+    fn parse_transcript_extracts_user_string_content() {
+        let content = r#"{"type":"user","timestamp":"2026-05-27T10:00:00Z","message":{"role":"user","content":"hello"}}"#;
+        let entries = parse_transcript_content(content);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].role, "user");
+        assert_eq!(entries[0].text, "hello");
+        assert_eq!(
+            entries[0].timestamp.as_deref(),
+            Some("2026-05-27T10:00:00Z")
+        );
+    }
+
+    #[test]
+    fn parse_transcript_extracts_assistant_text_and_tool_use() {
+        let content = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"sure"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#;
+        let entries = parse_transcript_content(content);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].role, "assistant");
+        assert!(entries[0].text.contains("sure"));
+        assert!(entries[0].text.contains("[used Bash"));
+    }
+
+    #[test]
+    fn parse_transcript_skips_meta_and_empty_entries() {
+        let content = concat!(
+            "{\"type\":\"file-history-snapshot\"}\n",
+            "{\"type\":\"attachment\"}\n",
+            "{\"type\":\"system\",\"content\":\"x\"}\n",
+            // An assistant turn with no text/tool_use parts — extract is empty.
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"other\"}]}}\n",
+        );
+        assert!(parse_transcript_content(content).is_empty());
+    }
+
+    #[test]
+    fn parse_transcript_handles_user_array_content_with_tool_result() {
+        let content =
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"42"}]}}"#;
+        let entries = parse_transcript_content(content);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].text.contains("tool_result"));
+        assert!(entries[0].text.contains("42"));
+    }
 }

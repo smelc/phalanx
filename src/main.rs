@@ -106,9 +106,9 @@ async fn list_sessions() -> Result<()> {
                     ""
                 };
                 let container = match &info.transcript_source {
-                    Some(crate::protocol::TranscriptSource::DockerExec {
-                        container, ..
-                    }) => format!("🐳{container}:"),
+                    Some(crate::protocol::TranscriptSource::DockerExec { container, .. }) => {
+                        format!("🐳{container}:")
+                    }
                     _ => String::new(),
                 };
                 println!(
@@ -125,8 +125,7 @@ async fn list_sessions() -> Result<()> {
 
 fn init_tracing() {
     use tracing_subscriber::{EnvFilter, fmt};
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

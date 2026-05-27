@@ -85,9 +85,7 @@ async fn handle_client(mut stream: UnixStream) -> Result<()> {
             }
             Request::KillSession { source, cwd } => {
                 let result = match source {
-                    TranscriptSource::LocalFile { .. } => {
-                        discovery::kill_host_session(&cwd).await
-                    }
+                    TranscriptSource::LocalFile { .. } => discovery::kill_host_session(&cwd).await,
                     TranscriptSource::DockerExec { container, .. } => {
                         docker_discovery::kill_docker_session(&container, &cwd).await
                     }
@@ -131,11 +129,7 @@ async fn collect_session_infos() -> Vec<SessionInfo> {
     all
 }
 
-fn to_session_info(
-    d: discovery::DiscoveredSession,
-    source: &str,
-    now: SystemTime,
-) -> SessionInfo {
+fn to_session_info(d: discovery::DiscoveredSession, source: &str, now: SystemTime) -> SessionInfo {
     SessionInfo {
         session_id: d.session_id,
         cwd: d.cwd,
@@ -150,15 +144,15 @@ fn to_session_info(
     }
 }
 
-async fn handle_spawn(
-    mut stream: UnixStream,
-    cmd: Vec<String>,
-    cwd: Option<String>,
-) -> Result<()> {
+async fn handle_spawn(mut stream: UnixStream, cmd: Vec<String>, cwd: Option<String>) -> Result<()> {
     let pty = match LocalPty::spawn(cmd.clone(), cwd) {
         Ok(p) => p,
         Err(e) => {
-            write_msg(&mut stream, &Response::Error(format!("spawn failed: {e:#}"))).await?;
+            write_msg(
+                &mut stream,
+                &Response::Error(format!("spawn failed: {e:#}")),
+            )
+            .await?;
             return Ok(());
         }
     };

@@ -244,10 +244,7 @@ done
 /// Match by in-container cwd + claude executable name and SIGTERM. We can't
 /// match by fd (claude doesn't keep the transcript open) and we can't use
 /// host /proc (different pid namespace), so we shell into the container.
-pub async fn kill_docker_session(
-    container: &str,
-    target_cwd: &str,
-) -> anyhow::Result<Vec<i32>> {
+pub async fn kill_docker_session(container: &str, target_cwd: &str) -> anyhow::Result<Vec<i32>> {
     let docker =
         Docker::connect_with_local_defaults().map_err(|e| anyhow::anyhow!("docker: {e}"))?;
     let Some(id) = find_container_id(&docker, container).await else {
@@ -285,4 +282,71 @@ async fn find_container_id(docker: &Docker, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session(path: &str, mtime: u64, branch: &str, last_role: &str) -> String {
+        let head = format!(
+            "{{\"type\":\"file-history-snapshot\"}}\n{{\"type\":\"user\",\"cwd\":\"/tmp/work\",\"sessionId\":\"sid-{branch}\",\"gitBranch\":\"{branch}\"}}"
+        );
+        let tail = format!("{{\"type\":\"{last_role}\"}}");
+        format!(
+            "_PHALANX_SESSION_BEGIN_\n\
+             MTIME={mtime}\n\
+             PATH={path}\n\
+             _PHALANX_HEAD_BEGIN_\n\
+             {head}\n\
+             _PHALANX_HEAD_END_\n\
+             _PHALANX_TAIL_BEGIN_\n\
+             {tail}\n\
+             _PHALANX_TAIL_END_\n\
+             _PHALANX_SESSION_END_\n"
+        )
+    }
+
+    #[test]
+    fn parse_scan_output_empty() {
+        assert!(parse_scan_output("", "ctnr").is_empty());
+    }
+
+    #[test]
+    fn parse_scan_output_one_session_marked_waiting() {
+        let out = sample_session("/a/b.jsonl", 1_700_000_000, "main", "assistant");
+        let sessions = parse_scan_output(&out, "stategraph-server-1");
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.cwd, "/tmp/work");
+        assert_eq!(s.session_id, "sid-main");
+        assert_eq!(s.git_branch.as_deref(), Some("main"));
+        assert!(s.waiting_for_user);
+        match &s.transcript_source {
+            TranscriptSource::DockerExec { container, path } => {
+                assert_eq!(container, "stategraph-server-1");
+                assert_eq!(path, "/a/b.jsonl");
+            }
+            other => panic!("expected DockerExec, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_scan_output_user_last_means_not_waiting() {
+        let out = sample_session("/a/b.jsonl", 1, "feature", "user");
+        let sessions = parse_scan_output(&out, "x");
+        assert_eq!(sessions.len(), 1);
+        assert!(!sessions[0].waiting_for_user);
+    }
+
+    #[test]
+    fn parse_scan_output_two_sessions() {
+        let combined = format!(
+            "{}{}",
+            sample_session("/p1.jsonl", 10, "main", "assistant"),
+            sample_session("/p2.jsonl", 20, "feat", "user"),
+        );
+        let sessions = parse_scan_output(&combined, "ctnr");
+        assert_eq!(sessions.len(), 2);
+    }
 }
