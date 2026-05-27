@@ -1,3 +1,7 @@
+[![rust](https://github.com/smelc/phalanx/actions/workflows/ci.yml/badge.svg)](https://github.com/smelc/phalanx/actions/workflows/ci.yml)
+[![actionlint](https://github.com/smelc/phalanx/actions/workflows/actionlint.yml/badge.svg)](https://github.com/smelc/phalanx/actions/workflows/actionlint.yml)
+[![shellcheck](https://github.com/smelc/phalanx/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/smelc/phalanx/actions/workflows/shellcheck.yml)
+
 # phalanx
 
 Terminal control plane for managing multiple AI sessions on a single machine. Inspired by lazygit, focused on Claude Code today, designed so other terminal AIs and transports plug in behind the same protocol.
