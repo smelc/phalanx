@@ -267,3 +267,61 @@ fn truncate(s: &str, n: usize) -> String {
         format!("{}...", &s[..end])
     }
 }
+
+/// Find every claude process on the host whose `cwd` symlink points at
+/// `target_cwd`, and SIGTERM it. We match on cwd (not fd) because Claude
+/// opens the transcript per-write rather than keeping it open, so `lsof` on
+/// the .jsonl file is empty for idle sessions.
+pub async fn kill_host_session(target_cwd: &str) -> anyhow::Result<Vec<i32>> {
+    let target = target_cwd.to_string();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<i32>> {
+        let mut killed = Vec::new();
+        for entry in std::fs::read_dir("/proc")?.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Ok(pid) = name_str.parse::<i32>() else {
+                continue;
+            };
+            if !cwd_matches(pid, &target) {
+                continue;
+            }
+            if !is_claude_proc(pid) {
+                continue;
+            }
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+            killed.push(pid);
+        }
+        Ok(killed)
+    })
+    .await?
+}
+
+fn cwd_matches(pid: i32, target_cwd: &str) -> bool {
+    match std::fs::read_link(format!("/proc/{pid}/cwd")) {
+        Ok(p) => p.to_string_lossy() == target_cwd,
+        Err(_) => false,
+    }
+}
+
+fn is_claude_proc(pid: i32) -> bool {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if comm.trim() == "claude" {
+        return true;
+    }
+    let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    for arg in cmdline.split('\0').filter(|a| !a.is_empty()) {
+        if let Some(name) = std::path::Path::new(arg)
+            .file_name()
+            .and_then(|s| s.to_str())
+        {
+            if name == "claude" {
+                return true;
+            }
+        }
+    }
+    false
+}

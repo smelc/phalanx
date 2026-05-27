@@ -11,7 +11,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use std::collections::VecDeque;
 use std::io::{IsTerminal, Stdout, Write, stdout};
 use std::path::PathBuf;
@@ -30,6 +30,17 @@ enum Focus {
     Errors,
 }
 
+enum ConfirmAction {
+    KillSession(SessionInfo),
+}
+
+struct Confirmation {
+    title: String,
+    message: String,
+    detail: String,
+    action: ConfirmAction,
+}
+
 struct AppState {
     focus: Focus,
     sessions: Vec<SessionInfo>,
@@ -43,6 +54,7 @@ struct AppState {
     show_errors: bool,
     flash: Option<(String, Instant)>,
     last_y_press: Option<Instant>,
+    confirmation: Option<Confirmation>,
 }
 
 impl AppState {
@@ -60,6 +72,7 @@ impl AppState {
             show_errors: false,
             flash: None,
             last_y_press: None,
+            confirmation: None,
         }
     }
 
@@ -111,8 +124,6 @@ impl AppState {
         while self.errors.len() > ERRORS_MAX {
             self.errors.pop_back();
         }
-        // Keep the user's cursor pinned to whichever error they were viewing,
-        // unless they were already on the most recent one.
         if self.errors_selected > 0 {
             self.errors_selected = (self.errors_selected + 1).min(self.errors.len() - 1);
         }
@@ -122,6 +133,18 @@ impl AppState {
     fn set_flash(&mut self, msg: impl Into<String>) {
         self.flash = Some((msg.into(), Instant::now()));
     }
+
+    fn show_kill_confirmation(&mut self, info: SessionInfo) {
+        let detail = format_session_line(&info);
+        self.confirmation = Some(Confirmation {
+            title: "Kill session".to_string(),
+            message:
+                "You are about to kill a non-phalanx-managed session, are you sure?"
+                    .to_string(),
+            detail,
+            action: ConfirmAction::KillSession(info),
+        });
+    }
 }
 
 enum Action {
@@ -130,27 +153,48 @@ enum Action {
     Attach(SessionInfo),
     CopyLine,
     CopyPanel,
+    KillSession(SessionInfo),
 }
 
 fn handle_key(state: &mut AppState, code: KeyCode) -> Action {
-    // Any key that isn't `y` cancels a pending `y` (vim-style operator-pending
-    // is broken by non-motion input).
+    if state.confirmation.is_some() {
+        return handle_confirmation_key(state, code);
+    }
+
     if !matches!(code, KeyCode::Char('y')) {
         state.last_y_press = None;
     }
+
     match code {
         KeyCode::Char('q') => return Action::Quit,
         KeyCode::Tab => state.cycle_focus(),
-        KeyCode::Down | KeyCode::Char('j') => match state.focus {
-            Focus::Sessions => state.move_selection(1),
-            Focus::Terminal => state.scroll_by(1),
-            Focus::Errors => state.move_error_selection(1),
-        },
-        KeyCode::Up | KeyCode::Char('k') => match state.focus {
+        KeyCode::Up => match state.focus {
             Focus::Sessions => state.move_selection(-1),
             Focus::Terminal => state.scroll_by(-1),
             Focus::Errors => state.move_error_selection(-1),
         },
+        KeyCode::Down => match state.focus {
+            Focus::Sessions => state.move_selection(1),
+            Focus::Terminal => state.scroll_by(1),
+            Focus::Errors => state.move_error_selection(1),
+        },
+        KeyCode::Char('j') => match state.focus {
+            Focus::Sessions => state.move_selection(1),
+            Focus::Terminal => state.scroll_by(1),
+            Focus::Errors => state.move_error_selection(1),
+        },
+        KeyCode::Char('k') => match state.focus {
+            Focus::Sessions => state.move_selection(-1),
+            Focus::Terminal => state.scroll_by(-1),
+            Focus::Errors => state.move_error_selection(-1),
+        },
+        // `d` (delete) kills the selected session via daemon. Only meaningful
+        // on Sessions; the other panels have nothing to delete.
+        KeyCode::Char('d') if state.focus == Focus::Sessions => {
+            if let Some(info) = state.sessions.get(state.selected).cloned() {
+                state.show_kill_confirmation(info);
+            }
+        }
         KeyCode::PageDown if state.focus == Focus::Terminal => state.scroll_by(15),
         KeyCode::PageUp if state.focus == Focus::Terminal => state.scroll_by(-15),
         KeyCode::Home if state.focus == Focus::Terminal => state.scroll = 0,
@@ -188,6 +232,24 @@ fn handle_key(state: &mut AppState, code: KeyCode) -> Action {
         _ => {}
     }
     Action::None
+}
+
+fn handle_confirmation_key(state: &mut AppState, code: KeyCode) -> Action {
+    match code {
+        KeyCode::Char('y') | KeyCode::Enter => {
+            let Some(conf) = state.confirmation.take() else {
+                return Action::None;
+            };
+            match conf.action {
+                ConfirmAction::KillSession(info) => Action::KillSession(info),
+            }
+        }
+        KeyCode::Char('n') | KeyCode::Esc | KeyCode::Char('q') => {
+            state.confirmation = None;
+            Action::None
+        }
+        _ => Action::None,
+    }
 }
 
 struct TerminalGuard;
@@ -260,11 +322,47 @@ pub async fn launch() -> Result<()> {
                             state.lock().unwrap().set_flash("copied panel");
                         }
                     }
+                    Action::KillSession(info) => match kill_session(&info).await {
+                        Ok(pids) if !pids.is_empty() => {
+                            state
+                                .lock()
+                                .unwrap()
+                                .set_flash(format!("SIGTERM sent to {:?}", pids));
+                        }
+                        Ok(_) => {
+                            state.lock().unwrap().push_error(format!(
+                                "no Claude process found holding the transcript for `{}`",
+                                info.cwd
+                            ));
+                        }
+                        Err(e) => {
+                            state
+                                .lock()
+                                .unwrap()
+                                .push_error(format!("kill `{}`: {e:#}", info.cwd));
+                        }
+                    },
                 }
             }
         }
     }
     Ok(())
+}
+
+async fn kill_session(info: &SessionInfo) -> Result<Vec<i32>> {
+    let Some(source) = info.transcript_source.clone() else {
+        bail!("no transcript source");
+    };
+    let mut c = Client::connect().await?;
+    let req = Request::KillSession {
+        source,
+        cwd: info.cwd.clone(),
+    };
+    match c.request(req).await? {
+        Response::SessionKilled { pids } => Ok(pids),
+        Response::Error(e) => bail!("{e}"),
+        other => bail!("unexpected response: {other:?}"),
+    }
 }
 
 /// Lazygit-style shell-out: suspend the ratatui screen, run `claude --resume`
@@ -369,7 +467,6 @@ fn truncate(s: &str, n: usize) -> String {
     format!("{}...", &s[..end])
 }
 
-/// Render the same "one line" of the focused panel that `y` will copy.
 fn compute_current_line(state: &AppState) -> Option<String> {
     match state.focus {
         Focus::Sessions => state.sessions.get(state.selected).map(format_session_line),
@@ -382,7 +479,6 @@ fn compute_current_line(state: &AppState) -> Option<String> {
     }
 }
 
-/// Render the full plain-text content of the focused panel that `yy` copies.
 fn compute_panel_content(state: &AppState) -> Option<String> {
     match state.focus {
         Focus::Sessions => {
@@ -431,8 +527,6 @@ fn format_session_line(info: &SessionInfo) -> String {
     parts.join(" ")
 }
 
-/// The plain-text equivalent of `build_transcript_lines`, kept structurally
-/// identical so scroll offset 0 maps to the same content line in both.
 fn transcript_plain_lines(entries: &[TranscriptEntry]) -> Vec<String> {
     let mut lines = Vec::new();
     for entry in entries {
@@ -536,6 +630,10 @@ fn draw(f: &mut ratatui::Frame, app: &AppState) {
     }
 
     draw_status_bar(f, chunks[1], app);
+
+    if let Some(conf) = &app.confirmation {
+        draw_confirmation(f, conf);
+    }
 }
 
 fn focus_border(app: &AppState, panel: Focus, default: Color) -> Style {
@@ -711,6 +809,57 @@ fn draw_errors(f: &mut ratatui::Frame, area: Rect, app: &AppState) {
     f.render_stateful_widget(list, area, &mut state);
 }
 
+fn draw_confirmation(f: &mut ratatui::Frame, conf: &Confirmation) {
+    let area = f.area();
+    let popup = centered_rect(72, 9, area);
+    f.render_widget(Clear, popup);
+
+    let block = Block::default()
+        .title(format!(" {} ", conf.title))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Red));
+    let inner = block.inner(popup);
+    f.render_widget(block, popup);
+
+    let lines = vec![
+        Line::from(""),
+        Line::from(Span::raw(conf.message.clone())),
+        Line::from(""),
+        Line::from(Span::styled(
+            conf.detail.clone(),
+            Style::default().fg(Color::Cyan),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  [y]",
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" yes   "),
+            Span::styled(
+                "[n]",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" no   "),
+            Span::styled("[Esc]", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" cancel"),
+        ]),
+    ];
+    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    f.render_widget(para, inner);
+}
+
+fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    }
+}
+
 fn draw_status_bar(f: &mut ratatui::Frame, area: Rect, app: &AppState) {
     let flash_active = app
         .flash
@@ -731,21 +880,25 @@ fn draw_status_bar(f: &mut ratatui::Frame, area: Rect, app: &AppState) {
         }
     }
 
-    let navigate = match app.focus {
-        Focus::Sessions => "j/k select",
-        Focus::Terminal => "j/k scroll  PgUp/PgDn  Home/End",
-        Focus::Errors => "j/k select",
-    };
     let mut spans = vec![
         Span::styled(" Tab ", Style::default().add_modifier(Modifier::BOLD)),
         Span::raw("switch  "),
-        Span::raw(navigate),
-        Span::raw("  "),
+        Span::styled(" j/k ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw(match app.focus {
+            Focus::Sessions => "select  ",
+            Focus::Terminal => "scroll  ",
+            Focus::Errors => "select  ",
+        }),
     ];
     if app.focus == Focus::Sessions {
         spans.extend([
             Span::styled(" Enter ", Style::default().add_modifier(Modifier::BOLD)),
             Span::raw("attach  "),
+            Span::styled(
+                " d ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("kill  "),
         ]);
     }
     spans.extend([

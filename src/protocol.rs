@@ -13,6 +13,13 @@ pub enum Request {
     Ping,
     ListSessions,
     ReadTranscript { source: TranscriptSource },
+    KillSession {
+        source: TranscriptSource,
+        /// The session's cwd (host path for LocalFile, in-container path for
+        /// DockerExec). Used to identify the right Claude process — fd-walking
+        /// alone misses idle Claudes that don't keep the transcript open.
+        cwd: String,
+    },
     Spawn {
         cmd: Vec<String>,
         cwd: Option<String>,
@@ -47,6 +54,7 @@ pub enum Response {
     Pong,
     SessionList(Vec<SessionInfo>),
     TranscriptContent { entries: Vec<TranscriptEntry> },
+    SessionKilled { pids: Vec<i32> },
     Spawned,
     Output(Vec<u8>),
     SessionEnded { exit_code: Option<i32> },

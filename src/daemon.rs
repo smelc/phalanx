@@ -83,6 +83,21 @@ async fn handle_client(mut stream: UnixStream) -> Result<()> {
                 };
                 write_msg(&mut stream, &Response::TranscriptContent { entries }).await?;
             }
+            Request::KillSession { source, cwd } => {
+                let result = match source {
+                    TranscriptSource::LocalFile { .. } => {
+                        discovery::kill_host_session(&cwd).await
+                    }
+                    TranscriptSource::DockerExec { container, .. } => {
+                        docker_discovery::kill_docker_session(&container, &cwd).await
+                    }
+                };
+                let resp = match result {
+                    Ok(pids) => Response::SessionKilled { pids },
+                    Err(e) => Response::Error(format!("kill: {e:#}")),
+                };
+                write_msg(&mut stream, &resp).await?;
+            }
             Request::Spawn { cmd, cwd } => return handle_spawn(stream, cmd, cwd).await,
             other => {
                 write_msg(

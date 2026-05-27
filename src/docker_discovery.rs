@@ -227,6 +227,47 @@ pub async fn parse_transcript_docker(container: &str, path: &str) -> Vec<Transcr
     }
 }
 
+const KILL_SCRIPT: &str = r#"
+TARGET="$1"
+for pid_dir in /proc/[0-9]*; do
+  pidnum=$(basename "$pid_dir")
+  cwd=$(readlink "$pid_dir/cwd" 2>/dev/null)
+  [ "$cwd" = "$TARGET" ] || continue
+  comm=$(cat "$pid_dir/comm" 2>/dev/null)
+  cmdline=$(tr "\0" " " < "$pid_dir/cmdline" 2>/dev/null)
+  if [ "$comm" = "claude" ] || echo "$cmdline" | grep -qE '(^|/)claude($| )'; then
+    kill -TERM "$pidnum" 2>/dev/null && echo "$pidnum"
+  fi
+done
+"#;
+
+/// Match by in-container cwd + claude executable name and SIGTERM. We can't
+/// match by fd (claude doesn't keep the transcript open) and we can't use
+/// host /proc (different pid namespace), so we shell into the container.
+pub async fn kill_docker_session(
+    container: &str,
+    target_cwd: &str,
+) -> anyhow::Result<Vec<i32>> {
+    let docker =
+        Docker::connect_with_local_defaults().map_err(|e| anyhow::anyhow!("docker: {e}"))?;
+    let Some(id) = find_container_id(&docker, container).await else {
+        anyhow::bail!("container `{container}` is not running");
+    };
+    let output = exec_capture(
+        &docker,
+        &id,
+        &["sh", "-c", KILL_SCRIPT, "phalanx-kill", target_cwd],
+    )
+    .await?;
+    let mut killed = Vec::new();
+    for line in output.lines() {
+        if let Ok(pid) = line.trim().parse::<i32>() {
+            killed.push(pid);
+        }
+    }
+    Ok(killed)
+}
+
 async fn find_container_id(docker: &Docker, name: &str) -> Option<String> {
     let containers = docker
         .list_containers(Some(ListContainersOptions {
