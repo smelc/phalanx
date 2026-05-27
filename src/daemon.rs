@@ -50,7 +50,19 @@ async fn handle_client(mut stream: UnixStream) -> Result<()> {
     loop {
         let req: Request = match read_msg(&mut stream).await {
             Ok(r) => r,
-            Err(_) => return Ok(()),
+            Err(e) => {
+                // A msgpack decode failure here means the client is speaking a
+                // protocol the daemon doesn't know — almost certainly a fresh
+                // build connecting to a stale daemon. Self-exit so the next
+                // `phalanx` invocation auto-spawns a daemon with the new code.
+                // Plain network EOF is not a mismatch; let the connection
+                // close quietly.
+                if e.downcast_ref::<rmp_serde::decode::Error>().is_some() {
+                    tracing::warn!(error = %e, "protocol mismatch — daemon self-exiting");
+                    std::process::exit(0);
+                }
+                return Ok(());
+            }
         };
         match req {
             Request::Ping => {
